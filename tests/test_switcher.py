@@ -16859,6 +16859,25 @@ class TestCurrentAtLimitOverridesTheFrozenPct:
 
         assert (target, note) == ("2", "")
 
+    def test_emergency_switch_respects_priority_landing_lines(self, temp_home):
+        s = self._setup(temp_home)
+        for num in (1, 2, 3):
+            self._seed(s, num, f"{num}@example.com")
+        (s.backup_dir / "settings.json").write_text(json.dumps({
+            "autoswitch": {"strategy": "priority-consume-first", "threshold": 95,
+                           "weeklyThreshold": 90}
+        }))
+        usage = {"1": self._usage(100), "2": self._usage(95),
+                 "3": {"five_hour": {"pct": 0}, "seven_day": {"pct": 90}}}
+        assert s._select_best_switchable("1", usage=usage, current_at_limit=True) == (
+            None, "no-qualifying-candidate"
+        )
+        usage["2"] = self._usage(94)
+        assert s._select_best_switchable("1", usage=usage, current_at_limit=True) == (
+            "2", ""
+        )
+        assert s._select_best_switchable("1", usage=usage) == ("3", "")
+
     def test_the_same_call_without_the_flag_stays_put(self, temp_home):
         # The control: 20% really does beat 56%, so only the flag can move it.
         s = self._setup(temp_home)

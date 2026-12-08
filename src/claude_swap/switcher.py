@@ -96,6 +96,7 @@ from claude_swap.paths import (
     migrate_legacy_backup_dir,
 )
 from claude_swap.process_detection import get_running_instances
+from claude_swap.lines import binding_window
 from claude_swap import poll_policy
 from claude_swap.settings import (
     UsageSettings,
@@ -7294,6 +7295,25 @@ class ClaudeAccountSwitcher:
         if not known:
             return None, "no-comparison"
 
+        if current_at_limit and any(h > 0 for h, _ in known):
+            settings = load_settings(self.backup_dir)
+            if settings.strategy == "priority-consume-first":
+                # The proxy asks for "best" on a 429. The scheduled selector's
+                # strict landing lines still apply to that emergency request.
+                eligible = []
+                for h, num in known:
+                    threshold = self._policy_from_data(data, num).threshold
+                    binding = binding_window(
+                        oauth.relevant_windows(usage[num], models),
+                        threshold if threshold is not None else settings.threshold,
+                        settings.weekly_threshold, scale=settings.threshold,
+                    )
+                    if h > 0 and binding is not None and not binding.over:
+                        eligible.append((h, num))
+                if not eligible:
+                    return None, "no-qualifying-candidate"
+                known = eligible
+
         # max() keeps the first maximal element; `known` preserves rotation
         # order, so ties resolve to the earliest slot.
         best_headroom, best_num = max(known, key=lambda t: t[0])
@@ -7984,6 +8004,15 @@ class ClaudeAccountSwitcher:
                     self._switch_result_from_op(op, strategy_label, warnings)
                     if json_output else None
                 )
+            if note == "no-qualifying-candidate":
+                message = "No measured candidate is below its configured usage limits."
+                if json_output:
+                    return self._switch_noop(
+                        strategy=strategy_label, reason=note,
+                        to_ref=current_ref, warnings=warnings, message=message,
+                    )
+                print(dimmed(message))
+                return None
             if note == "current-unavailable":
                 if json_output:
                     return self._switch_noop(
